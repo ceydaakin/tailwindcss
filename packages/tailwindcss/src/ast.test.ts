@@ -1289,6 +1289,64 @@ describe('optimization', () => {
       `)
     })
 
+    it('should make relative selectors explicit when hoisting `@scope`', async () => {
+      // A relative selector is relative to the scoping root inside `@scope`,
+      // like `:where(:scope)`. Lightning CSS can't parse a relative selector
+      // directly inside a top-level `@scope` and drops the rule, so make the
+      // scoping root explicit.
+      //
+      // See: https://drafts.csswg.org/css-cascade-6/#scoped-rules
+      expect(
+        optimize(css`
+          .join {
+            display: inline-flex;
+            @scope (&) {
+              > .item {
+                z-index: 2;
+              }
+              + .a,
+              ~ .b,
+              .c {
+                --x: 1;
+              }
+            }
+          }
+        `),
+      ).toMatchInlineSnapshot(`
+        "
+        .join {
+          display: inline-flex;
+        }
+        @scope (:is(.join)) {
+          :where(:scope) > .item {
+            z-index: 2;
+          }
+          :where(:scope) + .a, :where(:scope) ~ .b, .c {
+            --x: 1;
+          }
+        }
+        "
+      `)
+
+      expect(
+        optimize(css`
+          @scope (.from) {
+            > .item {
+              --x: 1;
+            }
+          }
+        `),
+      ).toMatchInlineSnapshot(`
+        "
+        @scope (.from) {
+          :where(:scope) > .item {
+            --x: 1;
+          }
+        }
+        "
+      `)
+    })
+
     it('should wrap bare declarations inside `@scope` in a `&` rule', async () => {
       // A bug in Lightning CSS causes an error when there are declarations
       // directly in the `@scope`. To fix this we will ensure a rule with

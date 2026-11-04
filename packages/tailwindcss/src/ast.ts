@@ -784,13 +784,52 @@ export function handleNesting(ast: AstNode[]): AstNode[] {
 
           // First time we see a rule
           if (selectorStack.length === 0) {
+            let selector = node.selector
+            let inScope = atRuleStack.some(([name]) => name === '@scope')
+
+            // Inside an `@scope` rule, a relative selector (one that starts
+            // with a combinator) is relative to the scoping root, like
+            // `:where(:scope)`. Make that explicit, because Lightning CSS
+            // drops relative selectors directly inside a top-level `@scope`
+            // rule. E.g.:
+            //
+            // ```css
+            // @scope (.join) {
+            //   > .item {
+            //     z-index: 2;
+            //   }
+            // }
+            // ```
+            //
+            // becomes:
+            //
+            // ```css
+            // @scope (.join) {
+            //   :where(:scope) > .item {
+            //     z-index: 2;
+            //   }
+            // }
+            // ```
+            //
+            // See: https://drafts.csswg.org/css-cascade-6/#scoped-rules
+            if (inScope) {
+              selector = segment(selector, ',')
+                .map((part) => {
+                  let start = part.length - part.trimStart().length
+                  let first = part[start]
+                  if (first !== '>' && first !== '+' && first !== '~') return part
+                  return `${part.slice(0, start)}:where(:scope) ${part.slice(start)}`
+                })
+                .join(',')
+            }
+
             // A rule with a selector containing `&` should replace the `&` with
             // `:scope` if there is no parent rule.
             //
             // Note: there could be false positives when the `&` is escaped or
             // part of a string inside an attribute selector. But the
             // SelectorParser will take care of that.
-            if (node.selector.includes('&')) {
+            if (selector.includes('&')) {
               // Inside an `@scope` rule, the nesting selector behaves like
               // `:where(:scope)` and matches the scoping root with zero
               // specificity. E.g.:
@@ -814,11 +853,9 @@ export function handleNesting(ast: AstNode[]): AstNode[] {
               // ```
               //
               // See: https://drafts.csswg.org/css-nesting-1/#nesting-at-scope
-              let replacement = atRuleStack.some(([name]) => name === '@scope')
-                ? ':where(:scope)'
-                : ':scope'
+              let replacement = inScope ? ':where(:scope)' : ':scope'
 
-              let ast = SelectorParser.parse(node.selector)
+              let ast = SelectorParser.parse(selector)
               let changed = false
 
               walk(ast, (node) => {
@@ -831,13 +868,13 @@ export function handleNesting(ast: AstNode[]): AstNode[] {
               if (changed) {
                 selectorStack.push([SelectorParser.toCss(ast), node.src, node.dst])
               } else {
-                selectorStack.push([node.selector, node.src, node.dst])
+                selectorStack.push([selector, node.src, node.dst])
               }
             }
 
             // No nesting markers, track as-is
             else {
-              selectorStack.push([node.selector, node.src, node.dst])
+              selectorStack.push([selector, node.src, node.dst])
             }
           }
 
