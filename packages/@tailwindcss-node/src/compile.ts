@@ -164,7 +164,7 @@ async function loadStylesheet(
   onDependency: (path: string) => void,
   cssResolver?: Resolver,
 ) {
-  let resolvedPath = await resolveCssId(id, base, cssResolver)
+  let resolvedPath = await resolveCssId(id, base, cssResolver, onDependency)
   if (!resolvedPath) throw new Error(`Could not resolve '${id}' from '${base}'`)
 
   onDependency(resolvedPath)
@@ -210,10 +210,24 @@ const cssResolver = EnhancedResolve.ResolverFactory.createResolver({
   conditionNames: ['style'],
   modules,
 })
+
+// Same as `cssResolver`, but keeps the path through symlinks instead of the
+// real path.
+const cssSymlinkResolver = EnhancedResolve.ResolverFactory.createResolver({
+  fileSystem: new EnhancedResolve.CachedInputFileSystem(fs, 4000),
+  useSyncFileSystemCalls: true,
+  extensions: ['.css'],
+  mainFields: ['style'],
+  conditionNames: ['style'],
+  modules,
+  symlinks: false,
+})
+
 async function resolveCssId(
   id: string,
   base: string,
   customCssResolver?: Resolver,
+  onDependency?: (path: string) => void,
 ): Promise<string | false | undefined> {
   if (typeof globalThis.__tw_resolve === 'function') {
     let resolved = globalThis.__tw_resolve(id, base)
@@ -229,7 +243,18 @@ async function resolveCssId(
     }
   }
 
-  return runResolver(cssResolver, id, base)
+  let resolved = await runResolver(cssResolver, id, base)
+
+  // Package managers like pnpm reach a package through a symlink and repoint
+  // it when the package changes, while the old real path stays on disk
+  // unchanged. Also report the path through the symlink so caches that watch
+  // the dependency notice the switch.
+  if (resolved && onDependency) {
+    let linked = await runResolver(cssSymlinkResolver, id, base).catch(() => undefined)
+    if (linked && linked !== resolved) onDependency(linked)
+  }
+
+  return resolved
 }
 
 const esmResolver = EnhancedResolve.ResolverFactory.createResolver({
